@@ -11,18 +11,18 @@ source database.
 import datetime
 import decimal
 import logging
-import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pg8000.dbapi as pg8000
 
+from src.warehouse import WAREHOUSE_PATH, connect_warehouse  # noqa: F401 -- re-exported
+
 logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = REPO_ROOT / ".env"
-WAREHOUSE_PATH = REPO_ROOT / "warehouse" / "warehouse.db"
 
 CONNECT_RETRIES = 3
 CONNECT_BACKOFF_SECONDS = 2
@@ -142,12 +142,6 @@ def connect_source(source_name):
         f"Could not connect to {source_name} source database after "
         f"{CONNECT_RETRIES} attempts: {last_error}"
     ) from last_error
-
-
-def connect_warehouse():
-    """Connect to the local SQLite staging warehouse, creating it if needed."""
-    WAREHOUSE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    return sqlite3.connect(WAREHOUSE_PATH)
 
 
 def _to_sqlite_value(value):

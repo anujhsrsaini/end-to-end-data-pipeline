@@ -25,12 +25,12 @@ flowchart TB
     STG_EC --> MATCH{{"match on\nlower(trim(email))"}}
     STG_SU --> MATCH
 
-    MATCH -->|exact / normalized email match| HUB[dw.dim_unified_customer]
+    MATCH -->|exact / normalized email match| HUB[dw.dim_customer]
     MATCH -->|ecom row, no saas match| HUB
     MATCH -->|saas row, no ecom match| HUB
 
-    STG_EO -->|normalize status casing| FCT_O[dw.fct_ecom_orders]
-    STG_SS --> FCT_S[dw.fct_saas_subscriptions]
+    STG_EO -->|normalize status casing| FCT_O[dw.fact_orders]
+    STG_SS --> FCT_S[dw.fact_subscription_events]
     STG_SA --> FCT_S
 
     HUB -.unified_customer_id.-> FCT_O
@@ -54,7 +54,7 @@ flowchart TB
    resolved by a fixed tiebreaker (lowest source id) and the collision count
    is recorded.
 4. **Build hub.** Matched/unmatched rows are upserted into
-   `dw.dim_unified_customer` keyed on `(ecom_customer_id, saas_user_id)`.
+   `dw.dim_customer` keyed on `(ecom_customer_id, saas_user_id)`.
 5. **Build facts.** `ecom_orders` (status normalized to lowercase) and
    `saas_subscriptions` are upserted into their fact tables, each carrying
    `unified_customer_id` looked up from the hub built in step 4.

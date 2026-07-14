@@ -5,7 +5,7 @@ create schema if not exists dw;
 -- One row per resolved identity (an ecom customer, a saas user, or both).
 -- Grain: identity, not source row -- an ecom-only shopper and a saas-only
 -- account each get exactly one row here, with the other source's columns null.
-create table dw.dim_unified_customer (
+create table dw.dim_customer (
     unified_customer_id bigint generated always as identity primary key,
 
     -- source keys, nullable because a row may exist in only one source
@@ -42,9 +42,9 @@ create table dw.dim_unified_customer (
 
 -- One row per ecom.orders row. Fact grain stays at source grain; cross-business
 -- rollups happen by joining through unified_customer_id, not by pre-aggregating here.
-create table dw.fct_ecom_orders (
+create table dw.fact_orders (
     order_id             bigint primary key,
-    unified_customer_id  bigint references dw.dim_unified_customer (unified_customer_id),
+    unified_customer_id  bigint references dw.dim_customer (unified_customer_id),
     ecom_customer_id     bigint not null,
 
     order_number         text not null,
@@ -61,13 +61,13 @@ create table dw.fct_ecom_orders (
     loaded_at            timestamptz not null default now()
 );
 
-create index on dw.fct_ecom_orders (unified_customer_id);
-create index on dw.fct_ecom_orders (order_created_at);
+create index on dw.fact_orders (unified_customer_id);
+create index on dw.fact_orders (order_created_at);
 
 -- One row per saas.subscriptions row.
-create table dw.fct_saas_subscriptions (
+create table dw.fact_subscription_events (
     subscription_id       integer primary key,
-    unified_customer_id   bigint references dw.dim_unified_customer (unified_customer_id),
+    unified_customer_id   bigint references dw.dim_customer (unified_customer_id),
     saas_user_id           integer,
     saas_account_id        bigint,
 
@@ -83,8 +83,8 @@ create table dw.fct_saas_subscriptions (
     loaded_at              timestamptz not null default now()
 );
 
-create index on dw.fct_saas_subscriptions (unified_customer_id);
-create index on dw.fct_saas_subscriptions (start_date);
+create index on dw.fact_subscription_events (unified_customer_id);
+create index on dw.fact_subscription_events (start_date);
 
 -- One row per nightly run; how the pipeline reports its own health so a
 -- partial or failed run is visible without reading logs.

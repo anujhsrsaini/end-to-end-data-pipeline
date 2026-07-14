@@ -34,12 +34,12 @@ exception, `ecom.consents`, is irrelevant here), so change detection has to rely
 
 Three tables, one hub and two facts:
 
-- **`dw.dim_unified_customer`** — one row per resolved identity. Carries both
+- **`dw.dim_customer`** — one row per resolved identity. Carries both
   source keys (`ecom_customer_id`, `saas_user_id`, `saas_account_id`, nullable),
   the match method, and denormalized name/email/country for convenience.
-- **`dw.fct_ecom_orders`** — one row per `ecom.orders` row, linked to
+- **`dw.fact_orders`** — one row per `ecom.orders` row, linked to
   `unified_customer_id`.
-- **`dw.fct_saas_subscriptions`** — one row per `saas.subscriptions` row, linked
+- **`dw.fact_subscription_events`** — one row per `saas.subscriptions` row, linked
   to `unified_customer_id`.
 
 Grain is customer-per-identity, not customer-per-source: an ecom-only shopper gets
@@ -85,7 +85,7 @@ runs if one run is still going when the next is scheduled.
 
 - **Source unavailable.** Each source connection retries 3x with backoff. If
   `saas` is unreachable but `ecom` succeeds, the run loads `ecom`-derived tables,
-  leaves `fct_saas_subscriptions` untouched (not blanked), and marks the run
+  leaves `fact_subscription_events` untouched (not blanked), and marks the run
   `partial_success` with an alert — better than a fully-failed pipeline or silently
   empty SaaS data.
 - **Schema drift.** Extraction uses explicit column lists, never `SELECT *` — the
