@@ -1,8 +1,11 @@
 """Shared connection helpers, exceptions, and the generic table-extract routine
 used by both source extractors.
 
-The source credential (.env) is read-only Postgres, so the warehouse/staging
-store is a local SQLite file rather than a schema in the source database.
+Source credentials (.env) are read-only Postgres and independently scoped
+per source: the `ecom`-scoped role can only see the `ecom` schema, the
+`saas`-scoped role only `saas`. Since neither can write anywhere, the
+warehouse/staging store is a local SQLite file rather than a schema in the
+source database.
 """
 
 import datetime
@@ -24,9 +27,24 @@ WAREHOUSE_PATH = REPO_ROOT / "warehouse" / "warehouse.db"
 CONNECT_RETRIES = 3
 CONNECT_BACKOFF_SECONDS = 2
 
+# Each source is authenticated independently -- the ecom-scoped role can only
+# see the ecom schema, the saas-scoped role only saas. `database` is shared
+# (both roles live in the same Postgres instance) so it isn't duplicated
+# under the SaaS_* prefix in .env.
+_SOURCE_ENV_KEYS = {
+    "ecom": {"host": "Host", "port": "Port", "database": "Database",
+              "user": "Username", "password": "Password"},
+    "saas": {"host": "SaaS_Host", "port": "SaaS_DB_Port", "database": "Database",
+              "user": "SaaS_DB_Username", "password": "SaaS_DB_Password"},
+}
+
 # Postgres error codes that mean "the thing we asked for doesn't exist" --
 # i.e. the source schema has drifted since this extractor was written.
 _SCHEMA_DRIFT_PGCODES = {"42703", "42P01"}  # undefined_column, undefined_table
+
+# "the credential we're using isn't allowed to see this" -- distinct from
+# schema drift (the object exists, this role just can't read it).
+_PERMISSION_DENIED_PGCODES = {"42501"}  # insufficient_privilege
 
 
 class ExtractError(Exception):
@@ -39,6 +57,15 @@ class SourceUnavailableError(ExtractError):
 
 class SchemaDriftError(ExtractError):
     """A source table/column no longer matches what the extractor expects."""
+
+
+class PermissionDeniedError(ExtractError):
+    """The credential in use doesn't have grants on the schema/table requested.
+
+    Distinct from SchemaDriftError: the object exists, this role just isn't
+    allowed to read it -- e.g. a saas-scoped credential used against the
+    ecom schema (SQLSTATE 42501, insufficient_privilege).
+    """
 
 
 @dataclass
@@ -61,41 +88,59 @@ def _read_env_file(path=ENV_PATH):
             continue
         key, value = line.split("=", 1)
         env[key.strip()] = value.strip()
-    required = {"Host", "Port", "Database", "Username", "Password"}
-    missing = required - env.keys()
-    if missing:
-        raise SourceUnavailableError(f"{path} is missing required keys: {sorted(missing)}")
     return env
 
 
-def connect_source():
-    """Connect to the source Postgres database, retrying transient failures.
+def _source_credentials(source_name, env):
+    try:
+        key_map = _SOURCE_ENV_KEYS[source_name]
+    except KeyError:
+        raise SourceUnavailableError(
+            f"Unknown source {source_name!r}; expected one of {sorted(_SOURCE_ENV_KEYS)}"
+        ) from None
 
-    Raises SourceUnavailableError (not the raw driver exception) once retries
-    are exhausted, so callers get one clear, expected exception type.
+    missing = [env_key for env_key in key_map.values() if env_key not in env]
+    if missing:
+        raise SourceUnavailableError(
+            f"{ENV_PATH} is missing required keys for source {source_name!r}: {sorted(missing)}"
+        )
+    return {field: env[env_key] for field, env_key in key_map.items()}
+
+
+def connect_source(source_name):
+    """Connect to a source Postgres schema using that source's own scoped
+    credential, retrying transient failures.
+
+    `source_name` is "ecom" or "saas" -- each authenticates with its own
+    least-privilege role, so a saas-scoped credential can't be used to read
+    ecom tables (and vice versa). Raises SourceUnavailableError (not the raw
+    driver exception) once retries are exhausted, so callers get one clear,
+    expected exception type.
     """
-    env = _read_env_file()
+    creds = _source_credentials(source_name, _read_env_file())
     last_error = None
     for attempt in range(1, CONNECT_RETRIES + 1):
         try:
             return pg8000.connect(
-                host=env["Host"],
-                port=int(env["Port"]),
-                database=env["Database"],
-                user=env["Username"],
-                password=env["Password"],
+                host=creds["host"],
+                port=int(creds["port"]),
+                database=creds["database"],
+                user=creds["user"],
+                password=creds["password"],
                 ssl_context=True,
                 timeout=10,
             )
         except Exception as exc:  # noqa: broad exception is normalized below
             last_error = exc
             logger.warning(
-                "source connection attempt %d/%d failed: %s", attempt, CONNECT_RETRIES, exc
+                "%s source connection attempt %d/%d failed: %s",
+                source_name, attempt, CONNECT_RETRIES, exc,
             )
             if attempt < CONNECT_RETRIES:
                 time.sleep(CONNECT_BACKOFF_SECONDS * attempt)
     raise SourceUnavailableError(
-        f"Could not connect to source database after {CONNECT_RETRIES} attempts: {last_error}"
+        f"Could not connect to {source_name} source database after "
+        f"{CONNECT_RETRIES} attempts: {last_error}"
     ) from last_error
 
 
@@ -136,7 +181,9 @@ def extract_table(pg_conn, sqlite_conn, *, source_schema, source_table, staging_
     half-written.
 
     Raises SchemaDriftError if the source table/columns don't exist as
-    expected. Any other database error is left to propagate unchanged.
+    expected, or PermissionDeniedError if the credential in use isn't
+    granted access to the schema/table. Any other database error is left to
+    propagate unchanged.
     """
     started = time.monotonic()
     column_list = ", ".join(columns)
@@ -145,10 +192,16 @@ def extract_table(pg_conn, sqlite_conn, *, source_schema, source_table, staging_
         cur.execute(f"select {column_list} from {source_schema}.{source_table};")
         rows = cur.fetchall()
     except pg8000.DatabaseError as exc:
-        if _pg_error_code(exc) in _SCHEMA_DRIFT_PGCODES:
+        pgcode = _pg_error_code(exc)
+        if pgcode in _SCHEMA_DRIFT_PGCODES:
             raise SchemaDriftError(
                 f"{source_schema}.{source_table}: expected columns {columns} were not found "
                 f"in the source -- table or column may have been renamed/dropped. ({exc})"
+            ) from exc
+        if pgcode in _PERMISSION_DENIED_PGCODES:
+            raise PermissionDeniedError(
+                f"{source_schema}.{source_table}: the credential in use is not granted "
+                f"access to this schema/table. ({exc})"
             ) from exc
         raise
 

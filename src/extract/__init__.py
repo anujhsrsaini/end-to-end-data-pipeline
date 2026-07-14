@@ -1,12 +1,12 @@
 """Extract-layer orchestration: run all source extractors and return a summary.
 
 Each source is isolated: if one fails with an expected ExtractError
-(SourceUnavailableError, SchemaDriftError), the failure is logged and the run
-continues to the next source rather than aborting the whole pipeline -- this
-is the "load ecom-only if saas is down at midnight" failure mode documented
-in docs/architecture.md. Anything that is *not* an ExtractError is left to
-propagate: that's a bug, not an expected failure, and should not be silently
-swallowed.
+(SourceUnavailableError, SchemaDriftError, PermissionDeniedError), the
+failure is logged and the run continues to the next source rather than
+aborting the whole pipeline -- this is the "load ecom-only if saas is down
+at midnight" failure mode documented in docs/architecture.md. Anything that
+is *not* an ExtractError is left to propagate: that's a bug, not an expected
+failure, and should not be silently swallowed.
 """
 
 import logging
@@ -44,7 +44,7 @@ def run_all():
     try:
         for name, extractor in EXTRACTORS.items():
             try:
-                pg_conn = connect_source()
+                pg_conn = connect_source(name)
             except ExtractError as exc:
                 logger.error("source %s: connection failed: %s", name, exc)
                 sources[name] = {"status": "failed", "tables": [], "error": str(exc)}

@@ -65,7 +65,7 @@ def run(pg_conn=None, sqlite_conn=None):
     owns_pg_conn = pg_conn is None
     owns_sqlite_conn = sqlite_conn is None
     if owns_pg_conn:
-        pg_conn = connect_source()
+        pg_conn = connect_source("ecom")
     if owns_sqlite_conn:
         sqlite_conn = connect_warehouse()
 
